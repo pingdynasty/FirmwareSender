@@ -42,6 +42,7 @@ private:
   int blockDelay = DEFAULT_BLOCK_DELAY;
   int blockSize = DEFAULT_BLOCK_SIZE;
   int storeSlot = -1;
+  int eraseSlot = -1;
   juce::String saveName;
   bool doRun = false;
   bool doFlash = false;
@@ -102,6 +103,7 @@ public:
 	      << "-name NAME\tsave resource as NAME" << std::endl
 	      << "-run\t\tstart patch after upload" << std::endl
 	      << "-flash NUM\tflash firmware with checksum NUM" << std::endl
+	      << "-erase NUM\terase the patch or resource stored in slot NUM" << std::endl
 	      << "-d NUM\t\tdelay for NUM milliseconds between blocks" << std::endl
 	      << "-s NUM\t\tlimit SysEx messages to NUM bytes" << std::endl
 	      << "-q or --quiet\treduce status output" << std::endl
@@ -139,6 +141,14 @@ public:
 	doFlash = true;
 	flashChecksum = juce::String(argv[i]).getHexValue32();
 	std::cout << "Sending FLASH command with checksum " << std::hex << flashChecksum << std::endl;	
+      }else if(arg.compare("-erase") == 0 && ++i < argc){
+	// The device takes the slot as a byte: 0xff (and so 255, 511, ...) erases all of its storage, and 0 is no
+	// slot. Only 1 to 254 are sent.
+	juce::String num = juce::String(argv[i]).trim();
+	if(num.isEmpty() || !num.containsOnly("0123456789") || num.length() > 3 ||
+	   num.getIntValue() < 1 || num.getIntValue() > 254)
+	  throw CommandLineException("Invalid slot for -erase: "+num+" (1 to 254)");
+	eraseSlot = num.getIntValue();
       }else if(arg.compare("-in") == 0 && ++i < argc){
 	juce::String name = juce::String(argv[i]);
 	input = std::make_unique<File>(File::getCurrentWorkingDirectory().getChildFile(name));
@@ -162,7 +172,14 @@ public:
 	throw CommandLineException(juce::String());
       }
     }
-    if(input == NULL || (midiout == NULL && fileout == NULL)){
+    if(eraseSlot > 0){
+      if(input != NULL || storeSlot >= 0 || saveName.isNotEmpty() || doRun || doFlash || partSize)
+	throw CommandLineException("-erase cannot be combined with -in, -store, -name, -run, -flash or -split");
+      if(midiout == NULL && fileout == NULL){
+	usage();
+	throw CommandLineException(juce::String());
+      }
+    }else if(input == NULL || (midiout == NULL && fileout == NULL)){
       usage();
       throw CommandLineException(juce::String());
     }
@@ -172,6 +189,11 @@ public:
 
   void run(){
     running = true;
+    if(eraseSlot > 0){
+      sendErase();
+      stop();
+      return;
+    }
     if(!quiet){
       std::cout << "Sending file " << input->getFileName() << std::endl; 
       if(midiout != NULL)
@@ -280,6 +302,26 @@ public:
 	send(block);
       }
     }
+  }
+
+  void sendErase(){
+    if(!quiet){
+      std::cout << "Erasing slot " << std::dec << eraseSlot << std::endl;
+      if(midiout != NULL)
+	std::cout << "\ton MIDI output" << std::endl;
+      if(fileout != NULL)
+	std::cout << "\tto SysEx file " << fileout->getFullPathName() << std::endl;
+    }
+    if(fileout != NULL){
+      fileout->deleteFile();
+      fileout->create();
+      out = fileout->createOutputStream();
+    }
+    const uint8_t header[] = { MIDI_SYSEX_MANUFACTURER, deviceNum, SYSEX_FLASH_ERASE };
+    MemoryBlock block;
+    block.append(header, sizeof(header));
+    encodeInt(block, (uint32_t)eraseSlot);
+    send(block);
   }
 
   void encodeInt(MemoryBlock& block, uint32_t data){
