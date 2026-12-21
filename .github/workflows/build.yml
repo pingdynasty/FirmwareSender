@@ -1,6 +1,10 @@
 name: Build
 run-name: ${{ github.actor }} is Building 🚀
-on: [push]
+on:
+  push:
+    branches: [master]
+    tags: ["*"]
+  pull_request:
 
 concurrency:
   group: build-${{ github.event.pull_request.number || github.ref }}
@@ -8,6 +12,10 @@ concurrency:
 
 env:
   JUCE_VERSION: "7.0.3"
+  # sha256 of the JUCE release zips, checked after download
+  JUCE_SHA256_OSX: 9fb30675f11dbc72b85ea8a527478445346c10783f07523246c792d5fc4822a3
+  JUCE_SHA256_LINUX: 4dc7e936b5ff5bbcd6b43ecb4504a4b5b0630ecf1775f9a836a599473f3fc986
+  JUCE_SHA256_WINDOWS: 519b3fcdad703a0ad63d79a6981ac1e001be2673272841022df3977b2526bf49
 
 jobs:
   build-osx:
@@ -16,21 +24,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Download JUCE
-        run: curl -L https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-osx.zip -o juce-${{ env.JUCE_VERSION }}-osx.zip
+        run: |
+          curl -fL https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-osx.zip -o juce-${{ env.JUCE_VERSION }}-osx.zip
+          echo "${{ env.JUCE_SHA256_OSX }}  juce-${{ env.JUCE_VERSION }}-osx.zip" | shasum -a 256 -c
       - name: Extract JUCE
         run: unzip -q juce-${{ env.JUCE_VERSION }}-osx.zip
       - name: Generate Builds (resave)
         run: ./JUCE/Projucer.app/Contents/MacOS/Projucer --resave FirmwareSender.jucer
       - name: Build
-        run: cd Builds/MacOSX && xcodebuild -configuration Debug
+        run: cd Builds/MacOSX && xcodebuild -configuration Release
       - name: Zip
-        run: cd Builds/MacOSX/build/Debug && zip FirmwareSender-osx.zip FirmwareSender
+        run: cd Builds/MacOSX/build/Release && zip FirmwareSender-osx.zip FirmwareSender
       - uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          files: Builds/MacOSX/build/Debug/FirmwareSender-osx.zip
+          files: Builds/MacOSX/build/Release/FirmwareSender-osx.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FirmwareSender-osx
+          path: Builds/MacOSX/build/Release/FirmwareSender-osx.zip
 
 
   build-ubuntu:
@@ -46,13 +60,15 @@ jobs:
         run: apt update && apt-get install -y libasound2-dev libjack-jackd2-dev libcurl4-openssl-dev libfreetype-dev curl unzip zip build-essential
       - uses: actions/checkout@v7
       - name: Download JUCE
-        run: curl -L https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-linux.zip -o juce-${{ env.JUCE_VERSION }}-linux.zip
+        run: |
+          curl -fL https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-linux.zip -o juce-${{ env.JUCE_VERSION }}-linux.zip
+          echo "${{ env.JUCE_SHA256_LINUX }}  juce-${{ env.JUCE_VERSION }}-linux.zip" | sha256sum -c
       - name: Extract JUCE
         run: unzip -q juce-${{ env.JUCE_VERSION }}-linux.zip
       - name: Generate Builds (resave)
         run: ./JUCE/Projucer --resave FirmwareSender.jucer
       - name: Build
-        run: cd Builds/LinuxMakefile && make
+        run: cd Builds/LinuxMakefile && make CONFIG=Release
       - name: Zip
         run: cd Builds/LinuxMakefile/build && zip FirmwareSender-ubuntu.zip FirmwareSender
       - uses: softprops/action-gh-release@v3
@@ -61,6 +77,10 @@ jobs:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
           files: Builds/LinuxMakefile/build/FirmwareSender-ubuntu.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FirmwareSender-ubuntu
+          path: Builds/LinuxMakefile/build/FirmwareSender-ubuntu.zip
 
 
   build-windows:
@@ -69,7 +89,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Download JUCE
-        run: curl -L https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-windows.zip -o juce-${{ env.JUCE_VERSION }}-windows.zip
+        shell: bash
+        run: |
+          curl -fL https://github.com/juce-framework/JUCE/releases/download/${{ env.JUCE_VERSION }}/juce-${{ env.JUCE_VERSION }}-windows.zip -o juce-${{ env.JUCE_VERSION }}-windows.zip
+          echo "${{ env.JUCE_SHA256_WINDOWS }}  juce-${{ env.JUCE_VERSION }}-windows.zip" | sha256sum -c
       - name: Extract JUCE
         run: 7z x juce-${{ env.JUCE_VERSION }}-windows.zip -y
       - name: Generate Builds (resave)
@@ -86,3 +109,7 @@ jobs:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
           files: Builds/VisualStudio2022/x64/release/ConsoleApp/FirmwareSender-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FirmwareSender-windows
+          path: Builds/VisualStudio2022/x64/release/ConsoleApp/FirmwareSender-windows.zip
