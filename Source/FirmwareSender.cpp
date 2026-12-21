@@ -35,10 +35,10 @@ class FirmwareSender {
 private:
   bool running = false;
   bool verbose = false;
-  juce::ScopedPointer<MidiOutput> midiout;
-  juce::ScopedPointer<File> fileout;
-  juce::ScopedPointer<File> input;
-  juce::ScopedPointer<OutputStream> out;
+  std::unique_ptr<MidiOutput> midiout;
+  std::unique_ptr<File> fileout;
+  std::unique_ptr<File> input;
+  std::unique_ptr<OutputStream> out;
   int blockDelay = DEFAULT_BLOCK_DELAY;
   int blockSize = DEFAULT_BLOCK_SIZE;
   int storeSlot = -1;
@@ -50,19 +50,19 @@ private:
   uint32_t partSize = 0;
   uint32_t slotSize = 128*1024;
 public:
-  void listDevices(const StringArray& names){
-    for(int i=0; i<names.size(); ++i)
-      std::cout << i << ": " << names[i] << std::endl;
+  void listDevices(const Array<MidiDeviceInfo>& devices){
+    for(int i=0; i<devices.size(); ++i)
+      std::cout << i << ": " << devices[i].name << std::endl;
   }
 
-  MidiOutput* openMidiOutput(const String& name){
-    MidiOutput* output = NULL;    
-    StringArray outputs = MidiOutput::getDevices();
+  std::unique_ptr<MidiOutput> openMidiOutput(const String& name){
+    std::unique_ptr<MidiOutput> output = NULL;
+    Array<MidiDeviceInfo> outputs = MidiOutput::getAvailableDevices();
     for(int i=0; i<outputs.size(); ++i){
-      if(outputs[i].trim().matchesWildcard(name, true)){
+      if(outputs[i].name.trim().matchesWildcard(name, true)){
 	if(verbose)
-	  std::cout << "opening MIDI output " << outputs[i] << std::endl;
-	output = MidiOutput::openDevice(i);
+	  std::cout << "opening MIDI output " << outputs[i].name << std::endl;
+	output = MidiOutput::openDevice(outputs[i].identifier);
 	break;
       }
     }
@@ -75,7 +75,7 @@ public:
     send((unsigned char*)block.getData(), block.getSize());
   }
 
-  void send(unsigned char* data, int size){
+  void send(unsigned char* data, size_t size){
     if(verbose)
       std::cout << "sending " << std::dec << size << " bytes" << std::endl;
     if(out != NULL){
@@ -85,7 +85,7 @@ public:
       out->flush();
     }
     if(midiout != NULL)
-      midiout->sendMessageNow(juce::MidiMessage::createSysExMessage(data, size));
+      midiout->sendMessageNow(juce::MidiMessage::createSysExMessage(data, (int)size));
   }
 
   void usage(){
@@ -114,17 +114,17 @@ public:
       juce::String arg = juce::String(argv[i]);
       if(arg.compare("-h") == 0 || arg.compare("--help") == 0 ){
 	usage();
-	throw CommandLineException(juce::String::empty);
+	throw CommandLineException(juce::String());
       }else if(arg.compare("-q") == 0 || arg.compare("--quiet") == 0 ){
 	quiet = true;
       }else if(arg.compare("-v") == 0 || arg.compare("--verbose") == 0 ){
 	verbose = true;
       }else if(arg.compare("-l") == 0 || arg.compare("--list") == 0){
 	std::cout << "MIDI input devices:" << std::endl;
-	listDevices(MidiInput::getDevices());
+	listDevices(MidiInput::getAvailableDevices());
 	std::cout << "MIDI output devices:" << std::endl;
-	listDevices(MidiOutput::getDevices());
-	throw CommandLineException(juce::String::empty);
+	listDevices(MidiOutput::getAvailableDevices());
+	throw CommandLineException(juce::String());
       }else if(arg.compare("-d") == 0 && ++i < argc){
 	blockDelay = juce::String(argv[i]).getIntValue();
       }else if(arg.compare("-s") == 0 && ++i < argc){
@@ -141,7 +141,7 @@ public:
 	std::cout << "Sending FLASH command with checksum " << std::hex << flashChecksum << std::endl;	
       }else if(arg.compare("-in") == 0 && ++i < argc){
 	juce::String name = juce::String(argv[i]);
-	input = new File(File::getCurrentWorkingDirectory().getChildFile(name));
+	input = std::make_unique<File>(File::getCurrentWorkingDirectory().getChildFile(name));
 	if(!input->exists())
 	  throw CommandLineException("No such file: "+name);
       }else if(arg.compare("-out") == 0 && ++i < argc){
@@ -151,7 +151,7 @@ public:
 	  throw CommandLineException("MIDI device not available: "+name);  
       }else if(arg.compare("-save") == 0 && ++i < argc){
 	juce::String name = juce::String(argv[i]);
-	fileout = new File(File::getCurrentWorkingDirectory().getChildFile(name));
+	fileout = std::make_unique<File>(File::getCurrentWorkingDirectory().getChildFile(name));
 	// fileout = new juce::File(name);
       }else if(arg.compare("-id") == 0 && ++i < argc){
 	deviceNum = juce::String(argv[i]).getIntValue();
@@ -159,12 +159,12 @@ public:
 	partSize = juce::String(argv[i]).getIntValue() * 1024;
       }else{
 	usage();
-	throw CommandLineException(juce::String::empty);
+	throw CommandLineException(juce::String());
       }
     }
     if(input == NULL || (midiout == NULL && fileout == NULL)){
       usage();
-      throw CommandLineException(juce::String::empty);
+      throw CommandLineException(juce::String());
     }
     if(midiout == NULL && blockDelay == DEFAULT_BLOCK_DELAY)
       blockDelay = 0;
@@ -179,24 +179,23 @@ public:
       if(fileout != NULL)
 	std::cout << "\tto SysEx file " << fileout->getFullPathName() << std::endl;       
     }
-    juce::ScopedPointer<InputStream> in = input->createInputStream();
-    int size = input->getSize(); // amount of data, excluding checksum
-    int part = 0;
+    std::unique_ptr<InputStream> in = input->createInputStream();
+    size_t size = input->getSize(); // amount of data, excluding checksum
     while(partSize && size > partSize){
-      sendPart(in, partSize);
+      sendPart(in.get(), partSize);
       size -= partSize;
       if(fileout != NULL){
-	fileout = new File(fileout->getNonexistentSibling());
+	fileout = std::make_unique<File>(fileout->getNonexistentSibling());
 	std::cout << "\tto SysEx file " << fileout->getFullPathName() << std::endl;
       }
       if(storeSlot >= 0)
 	storeSlot += partSize/slotSize;
     }
-    sendPart(in, size);
+    sendPart(in.get(), size);
     stop();
   }
 
-  void sendPart(InputStream* in, int size){
+  void sendPart(InputStream* in, size_t size){
     if(verbose)
       std::cout << "sending " << std::dec << size << " bytes" << std::endl;
 		
@@ -214,13 +213,13 @@ public:
     encodeInt(block, packageIndex++);
     unsigned char* buffer = (unsigned char*)alloca(binblock*sizeof(unsigned char));
     unsigned char* sysex = (unsigned char*)alloca(blockSize*sizeof(unsigned char));
-    encodeInt(block, size);
+    encodeInt(block, (uint32_t)size);
     // send first message with index and length
     send(block);
 
     uint32_t checksum = 0;
     for(int i=0; i < size && running;){
-      binblock = std::min(binblock, size-i);
+      binblock = std::min(binblock, (int)(size-i));
       block = MemoryBlock();
       block.append(header, sizeof(header));
       encodeInt(block, packageIndex++);
@@ -325,6 +324,7 @@ void sigfun(int sig){
 #endif
 
 int main(int argc, char* argv[]) {
+  ScopedJuceInitialiser_GUI scopedJuceGui;
 #ifndef _WIN32
   (void)signal(SIGINT, sigfun);
 #endif
